@@ -15,12 +15,16 @@
 import math
 import os
 import random
+import sys
+import tempfile
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import font as tkfont
 from tkinter import messagebox
 
 import bank
+import version
 import wrongbook
 from questions import QUESTIONS
 
@@ -62,11 +66,23 @@ def round_rect(cv, x1, y1, x2, y2, r, tags, **kw):
     ]
 
 
+def _data_dir():
+    """数据目录：打包后写到用户目录（避免 Program Files 无写权限），开发时用脚本目录。"""
+    if getattr(sys, "frozen", False):
+        base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")),
+                            "LogicFillPractice")
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
 class App:
     def __init__(self):
-        self.base_dir = os.path.dirname(os.path.abspath(__file__))
+        self.base_dir = _data_dir()
         self.bank_dir = os.path.join(self.base_dir, "bank")
         self.cache_file = os.path.join(self.base_dir, "bank.json")
+        self.wrong_file = os.path.join(self.base_dir, "wrong_book.json")
 
         self.root = tk.Tk()
         self.root.title("逻辑填空")
@@ -90,12 +106,12 @@ class App:
         self.expl_lh = self.f_expl.metrics("linespace")
         self.result_lh = 20
 
-        self.wrong_file = os.path.join(self.base_dir, "wrong_book.json")
         self.wrong_book = wrongbook.load(self.wrong_file)
         self.count = 10
         self.session = []
         self.reviewing_wrong = False
         self._wrong_win = None
+        self._checking_update = False
 
         self.idx = 0
         self.correct = 0
@@ -108,6 +124,7 @@ class App:
         self._build_header()
         self._build_body()
         self._start_session()
+        self.root.after(1200, self._auto_check_update)
 
     def _init_questions(self):
         qs = bank.load_bank_questions(self.cache_file)
@@ -189,6 +206,13 @@ class App:
         close.bind("<Button-1>", lambda e: self.root.destroy())
         close.bind("<Enter>", lambda e: close.config(fg=WRONG))
         close.bind("<Leave>", lambda e: close.config(fg=SUB))
+
+        self.gear = tk.Label(header, text="⚙", font=_f(11), bg=CARD, fg=SUB,
+                             cursor="hand2")
+        self.gear.pack(side="right", padx=(0, 8))
+        self.gear.bind("<Button-1>", lambda e: self._open_settings())
+        self.gear.bind("<Enter>", lambda e: self.gear.config(fg=ACCENT))
+        self.gear.bind("<Leave>", lambda e: self.gear.config(fg=SUB))
 
         self.update_lbl = tk.Label(header, text="↻ 更新", font=_f(9),
                                    bg=CARD, fg=SUB, cursor="hand2")
@@ -572,6 +596,106 @@ class App:
             self._update_wrong_lbl()
             if self._wrong_win is not None:
                 self._refresh_wrong_list()
+
+    # ---------------------------- 程序更新 ----------------------------
+    def _auto_check_update(self):
+        self._check_update(silent=True)
+
+    def _open_settings(self):
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="检查更新",
+                         command=lambda: self._check_update(silent=False))
+        menu.add_command(label="关于", command=self._show_about)
+        menu.add_separator()
+        menu.add_command(label="退出", command=self.root.destroy)
+        try:
+            x = self.gear.winfo_rootx()
+            y = self.gear.winfo_rooty() + self.gear.winfo_height()
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _show_about(self):
+        messagebox.showinfo(
+            "关于",
+            f"{version.APP_NAME} v{version.APP_VERSION}\n\n"
+            "行测 · 言语理解与表达 —— 逻辑填空 刷题悬浮窗\n\n"
+            f"项目主页：{version.repo_url()}\n"
+            "题库来源：ERRRC/xingcezhenti（仅个人学习使用）")
+
+    def _check_update(self, silent=False):
+        if self._checking_update:
+            return
+        self._checking_update = True
+        threading.Thread(target=self._check_update_worker,
+                         args=(silent,), daemon=True).start()
+
+    def _check_update_worker(self, silent):
+        try:
+            rel = version.fetch_latest()
+            tag = rel.get("tag_name", "")
+            if version.is_newer(version.APP_VERSION, tag):
+                self.root.after(0, self._on_update_available, rel)
+            else:
+                self.root.after(0, self._on_update_none, silent)
+        except Exception as e:
+            self.root.after(0, self._on_update_error, silent, str(e))
+
+    def _on_update_available(self, rel):
+        self._checking_update = False
+        tag = rel.get("tag_name", "")
+        asset = version.find_exe_asset(rel)
+        if asset is None:
+            if messagebox.askyesno(
+                    "发现新版本",
+                    f"发现新版本 {tag}（当前 v{version.APP_VERSION}）。\n"
+                    "是否打开下载页面？"):
+                webbrowser.open(rel.get("html_url") or version.repo_url())
+            return
+        if messagebox.askyesno(
+                "发现新版本",
+                f"发现新版本 {tag}（当前 v{version.APP_VERSION}）。\n"
+                "是否立即下载安装包并更新？"):
+            self.gear.config(text="下载中…", fg=ACCENT)
+            threading.Thread(target=self._download_and_run,
+                             args=(asset,), daemon=True).start()
+
+    def _on_update_none(self, silent):
+        self._checking_update = False
+        if not silent:
+            messagebox.showinfo("检查更新",
+                                f"当前已是最新版本（v{version.APP_VERSION}）。")
+
+    def _on_update_error(self, silent, msg):
+        self._checking_update = False
+        self.gear.config(text="⚙", fg=SUB)
+        if not silent:
+            messagebox.showerror("检查更新", f"检查更新失败：{msg}")
+
+    def _download_and_run(self, asset):
+        try:
+            name = asset.get("name") or "LogicFillPractice_Setup.exe"
+            dest = os.path.join(tempfile.gettempdir(), name)
+            version.download(asset["browser_download_url"], dest,
+                             progress_cb=lambda d, t: self.root.after(
+                                 0, self._on_update_download, d, t))
+            self.root.after(0, self._on_update_ready, dest)
+        except Exception as e:
+            self.root.after(0, self._on_update_error, False, str(e))
+
+    def _on_update_download(self, done, total):
+        pct = int(done * 100 / total) if total else 0
+        self.gear.config(text=f"{pct}%", fg=ACCENT)
+
+    def _on_update_ready(self, dest):
+        self.gear.config(text="⚙", fg=SUB)
+        if messagebox.askyesno("更新就绪",
+                               "安装包已下载完成，是否立即关闭程序并开始更新？"):
+            try:
+                os.startfile(dest)
+                self.root.destroy()
+            except OSError as e:
+                messagebox.showerror("更新", f"无法启动安装包：{e}")
 
     # ---------------------------- 联网更新 ----------------------------
     def _update_bank(self):

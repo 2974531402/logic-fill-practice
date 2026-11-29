@@ -15,10 +15,21 @@
 - **联网获取真题**：点击顶部「↻ 更新题库」一键下载 **ERRRC/xingcezhenti** 的言语理解真题并解析出逻辑填空题，本地缓存后断网也可用（约 1.6 万道）。
 - **自适应高度**：题干、解析长短不同，窗口自动伸缩，不截断内容。
 - **零第三方依赖**：仅 Python 标准库 `tkinter` / `urllib`。
+- **安装程序**：提供 Inno Setup 安装脚本，可打包成带桌面/开始菜单快捷方式、卸载器的安装程序。
+- **自动更新**：启动后台检查 GitHub Release，发现新版本可一键下载并更新。
+
+## 安装
+
+两种方式任选：
+
+- **免安装（绿色版）**：下载 Release 里的 `LogicFillPractice.exe`，双击即可运行，无需 Python。
+- **安装程序**：下载 `LogicFillPractice_Setup.exe`，按向导安装到当前用户目录（无需管理员权限），自动创建开始菜单 / 桌面快捷方式和卸载入口。
+
+> 安装版 / 绿色版运行后，题库缓存（`bank/`、`bank.json`）与错题本（`wrong_book.json`）都保存在 `%APPDATA%\LogicFillPractice` 下，升级、卸载不会丢失刷题记录。
 
 ## 运行
 
-Windows 10 / 11，已安装 Python 3 即可。
+Windows 10 / 11，已安装 Python 3 即可（源码方式）。
 
 - 方式一：双击 `run.bat`（后台启动，无黑色控制台窗口）。
 - 方式二：命令行 `pythonw main.py`。
@@ -58,15 +69,22 @@ python bank.py
 
 ```
 logic-fill-practice/
-├── main.py         # 悬浮窗 GUI（伪随机抽题 / 题量选择 / 错题本）
+├── main.py         # 悬浮窗 GUI（伪随机抽题 / 题量选择 / 错题本 / 自动更新）
 ├── bank.py         # 联网下载 + Markdown 解析 + 缓存（可单独运行）
 ├── questions.py    # 内置示例题库（联网失败时的兜底）
 ├── wrongbook.py    # 错题本持久化（读取 / 保存 / 去重 / 删除）
-├── run.bat         # 双击启动
+├── version.py      # 版本号与 GitHub Release 更新检查
+├── installer.iss   # Inno Setup 安装脚本（生成安装程序）
+├── build.bat       # 一键打包（PyInstaller + Inno Setup）
+├── run.bat         # 双击启动（源码方式）
 └── bank/           # 下载的原始 md（联网更新后生成）
 └── bank.json       # 解析后的题库缓存（联网更新后生成）
 └── wrong_book.json # 错题本（做错后自动生成，已加入 .gitignore）
 ```
+
+## 自行打包
+
+安装 [Inno Setup 6](https://jrsoftware.org/) 后双击 `build.bat`，即可在 `dist\` 目录生成 `LogicFillPractice.exe`（绿色免安装版）与 `LogicFillPractice_Setup.exe`（安装程序）。
 
 ## 扩展内置题库
 
