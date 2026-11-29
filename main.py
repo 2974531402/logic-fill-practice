@@ -5,18 +5,23 @@
     * 无边框、常驻置顶，透明背景 + 圆角卡片
     * 紧凑小巧、弱配色、自适应高度
     * 每次一题，做完一题校验一题，即时给出对错与解析
+    * 伪随机抽题，支持 5 / 10 / 15 / 20 / 全部 自定义题量
+    * 错题本：做错的题自动收录，可查看详情、清空、一键重做
     * 联网下载 ERRRC/xingcezhenti 真题库（言语理解·逻辑填空），本地缓存后离线可用
 
-依赖：仅 Python 标准库 tkinter / urllib。
+依赖：仅 Python 标准库 tkinter / urllib / json / random。
 运行：pythonw main.py  或  双击 run.bat
 """
 import math
 import os
+import random
 import threading
 import tkinter as tk
 from tkinter import font as tkfont
+from tkinter import messagebox
 
 import bank
+import wrongbook
 from questions import QUESTIONS
 
 # ---------------------------- 配色（弱化、柔和） ----------------------------
@@ -38,6 +43,7 @@ RADIUS = 16
 PAD = 14
 
 FONT = "Microsoft YaHei UI"
+COUNTS = (5, 10, 15, 20)
 
 
 def _f(size, bold=False):
@@ -84,6 +90,13 @@ class App:
         self.expl_lh = self.f_expl.metrics("linespace")
         self.result_lh = 20
 
+        self.wrong_file = os.path.join(self.base_dir, "wrong_book.json")
+        self.wrong_book = wrongbook.load(self.wrong_file)
+        self.count = 10
+        self.session = []
+        self.reviewing_wrong = False
+        self._wrong_win = None
+
         self.idx = 0
         self.correct = 0
         self.selected = None
@@ -94,13 +107,56 @@ class App:
         self._place_window()
         self._build_header()
         self._build_body()
-        self._load_question()
+        self._start_session()
 
     def _init_questions(self):
         qs = bank.load_bank_questions(self.cache_file)
         if qs:
             return qs
         return list(QUESTIONS)
+
+    def _start_session(self, review_wrong=False):
+        """打乱题目后开启新一轮：按题量截取（错题重做则用全部错题）。"""
+        if review_wrong:
+            self.reviewing_wrong = True
+            pool = list(self.wrong_book)
+        else:
+            self.reviewing_wrong = False
+            pool = list(self.questions)
+        random.shuffle(pool)
+        if not review_wrong and self.count is not None:
+            pool = pool[:min(self.count, len(pool))]
+        self.session = pool
+        self.idx = 0
+        self.correct = 0
+        self._update_count_buttons()
+        if not self.session:
+            self.stem_lbl.config(text="暂无题目，请点击右上角「↻ 更新」获取题库")
+            self.progress_lbl.config(text="暂无题目")
+            for b in self.option_btns:
+                b.config(text="", state="disabled", bg=CARD_2, fg=DIS_FG)
+            self._set_disabled(self.check_btn)
+            self._set_disabled(self.next_btn)
+            self.next_btn.config(text="下一题")
+            self.canvas.itemconfigure(self.expl_id, state="hidden")
+            self.canvas.itemconfigure(self.expl_id2, state="hidden")
+            self._relayout()
+            return
+        self._load_question()
+
+    def _set_count(self, val):
+        self.count = val
+        self._start_session(review_wrong=False)
+
+    def _update_count_buttons(self):
+        for val, b in self.count_btns.items():
+            if val == self.count:
+                b.config(bg=ACCENT, fg="white")
+            else:
+                b.config(bg=CARD_2, fg=SUB)
+
+    def _update_wrong_lbl(self):
+        self.wrong_lbl.config(text=f"错题{len(self.wrong_book)}")
 
     # ---------------------------- 窗口 ----------------------------
     def _place_window(self):
@@ -141,9 +197,18 @@ class App:
         self.update_lbl.bind("<Enter>", lambda e: self.update_lbl.config(fg=ACCENT))
         self.update_lbl.bind("<Leave>", lambda e: self._restore_update_label())
 
+        self.wrong_lbl = tk.Label(header, text="", font=_f(9),
+                                  bg=CARD, fg=SUB, cursor="hand2")
+        self.wrong_lbl.pack(side="right", padx=(0, 8))
+        self.wrong_lbl.bind("<Button-1>", lambda e: self._open_wrong_book())
+        self.wrong_lbl.bind("<Enter>", lambda e: self.wrong_lbl.config(fg=ACCENT))
+        self.wrong_lbl.bind("<Leave>", lambda e: self.wrong_lbl.config(fg=SUB))
+
         for w in (header, title):
             w.bind("<Button-1>", self._drag_start)
             w.bind("<B1-Motion>", self._drag_move)
+
+        self._update_wrong_lbl()
 
     def _restore_update_label(self):
         if not self._updating:
@@ -158,15 +223,33 @@ class App:
 
     # ---------------------------- 主体 ----------------------------
     def _build_body(self):
+        self.count_lbl = tk.Label(self.canvas, text="题量", font=_f(9),
+                                  bg=CARD, fg=SUB, anchor="w")
+        self.count_lbl_id = self.canvas.create_window(PAD, 40, anchor="nw",
+                                                      window=self.count_lbl)
+
+        self.count_btns = {}
+        x = PAD + 36
+        for label, val in (("5", 5), ("10", 10), ("15", 15), ("20", 20),
+                           ("全部", None)):
+            b = tk.Button(self.canvas, text=label, font=_f(9), bg=CARD_2, fg=SUB,
+                          activebackground=HOVER, activeforeground=TEXT,
+                          relief="flat", bd=0, cursor="hand2",
+                          command=lambda v=val: self._set_count(v))
+            self.canvas.create_window(x, 40, anchor="nw", window=b,
+                                      width=46, height=22)
+            self.count_btns[val] = b
+            x += 52
+
         self.progress_lbl = tk.Label(self.canvas, text="", font=_f(9),
                                      bg=CARD, fg=SUB, anchor="w")
-        self.progress_id = self.canvas.create_window(PAD, 40, anchor="nw",
+        self.progress_id = self.canvas.create_window(PAD, 68, anchor="nw",
                                                      window=self.progress_lbl)
 
         self.stem_lbl = tk.Label(self.canvas, text="", font=_f(12), bg=CARD_2,
                                  fg=TEXT, justify="left", anchor="nw",
                                  wraplength=self.stem_wrap)
-        self.stem_id = self.canvas.create_window(PAD + 12, 76, anchor="nw",
+        self.stem_id = self.canvas.create_window(PAD + 12, 92, anchor="nw",
                                                  window=self.stem_lbl)
 
         self.option_btns = []
@@ -226,7 +309,7 @@ class App:
 
     def _relayout(self):
         """根据题干/解析长度动态排布并调整窗口高度。"""
-        y = 40
+        y = 68
         self.canvas.coords(self.progress_id, PAD, y)
         y += 18 + 6
 
@@ -271,11 +354,14 @@ class App:
 
     # ---------------------------- 题目逻辑 ----------------------------
     def _load_question(self):
-        q = self.questions[self.idx]
+        q = self.session[self.idx]
         self.selected = None
         self.checked = False
-        n = len(self.questions)
-        self.progress_lbl.config(text=f"第 {self.idx + 1}/{n} 题 · 对 {self.correct}")
+        n = len(self.session)
+        head = f"第 {self.idx + 1}/{n} 题 · 对 {self.correct}"
+        if self.reviewing_wrong:
+            head = f"错题重做 {self.idx + 1}/{n} · 对 {self.correct}"
+        self.progress_lbl.config(text=head)
         self.stem_lbl.config(text=q["stem"])
 
         for i, b in enumerate(self.option_btns):
@@ -305,14 +391,21 @@ class App:
     def _check(self):
         if self.selected is None or self.checked:
             return
-        q = self.questions[self.idx]
+        q = self.session[self.idx]
         self.checked = True
         ans = q["answer"]
         ok = (self.selected == ans)
         if ok:
             self.correct += 1
-        n = len(self.questions)
-        self.progress_lbl.config(text=f"第 {self.idx + 1}/{n} 题 · 对 {self.correct}")
+            if self.reviewing_wrong:
+                self._remove_wrong(q)
+        else:
+            self._add_wrong(q)
+        n = len(self.session)
+        head = f"第 {self.idx + 1}/{n} 题 · 对 {self.correct}"
+        if self.reviewing_wrong:
+            head = f"错题重做 {self.idx + 1}/{n} · 对 {self.correct}"
+        self.progress_lbl.config(text=head)
 
         for i, b in enumerate(self.option_btns):
             b.config(state="disabled")
@@ -339,12 +432,146 @@ class App:
     def _next(self):
         if not self.checked:
             return
-        if self.idx >= len(self.questions) - 1:
-            self.idx = 0
-            self.correct = 0
+        if self.idx >= len(self.session) - 1:
+            self._start_session(review_wrong=self.reviewing_wrong)
         else:
             self.idx += 1
-        self._load_question()
+            self._load_question()
+
+    # ---------------------------- 错题本 ----------------------------
+    def _add_wrong(self, q):
+        new = wrongbook.add(self.wrong_book, q)
+        if new is not self.wrong_book:
+            self.wrong_book = new
+            wrongbook.save(self.wrong_file, self.wrong_book)
+        self._update_wrong_lbl()
+
+    def _remove_wrong(self, q):
+        self.wrong_book = wrongbook.remove(self.wrong_book, q.get("stem"))
+        wrongbook.save(self.wrong_file, self.wrong_book)
+        self._update_wrong_lbl()
+
+    def _open_wrong_book(self):
+        if self._wrong_win is not None:
+            try:
+                if self._wrong_win.winfo_exists():
+                    self._wrong_win.lift()
+                    self._refresh_wrong_list()
+                    return
+            except tk.TclError:
+                pass
+            self._wrong_win = None
+
+        win = tk.Toplevel(self.root)
+        win.title("错题本")
+        win.attributes("-topmost", True)
+        win.configure(bg=CARD)
+        w, h = 520, 560
+        x = self.root.winfo_x() - w - 16
+        if x < 0:
+            x = self.root.winfo_x() + WIN_W + 16
+        win.geometry(f"{w}x{h}+{x}+{self.root.winfo_y()}")
+
+        tk.Label(win, text="错题本", font=_f(13, True), bg=CARD, fg=TEXT).pack(
+            anchor="w", padx=16, pady=(14, 4))
+        self._wrong_info = tk.Label(win, text="", font=_f(10), bg=CARD, fg=SUB,
+                                    anchor="w")
+        self._wrong_info.pack(anchor="w", padx=16)
+
+        list_frame = tk.Frame(win, bg=CARD)
+        list_frame.pack(fill="both", expand=True, padx=16, pady=8)
+        scroll = tk.Scrollbar(list_frame)
+        scroll.pack(side="right", fill="y")
+        self._wrong_list = tk.Listbox(
+            list_frame, bg=CARD_2, fg=TEXT, font=_f(10), selectbackground=ACCENT,
+            selectforeground="white", activestyle="none", bd=0, highlightthickness=0,
+            relief="flat", yscrollcommand=scroll.set)
+        self._wrong_list.pack(side="left", fill="both", expand=True)
+        scroll.config(command=self._wrong_list.yview)
+
+        self._wrong_detail = tk.Text(
+            win, height=11, bg=CARD_2, fg=TEXT, font=_f(10), wrap="word", bd=0,
+            highlightthickness=0, relief="flat", state="disabled", padx=12, pady=10)
+        self._wrong_detail.pack(fill="x", padx=16, pady=(0, 8))
+
+        btns = tk.Frame(win, bg=CARD)
+        btns.pack(fill="x", padx=16, pady=(0, 14))
+        redo = tk.Button(btns, text="重做错题", font=_f(11, True), bg=ACCENT,
+                         fg="white", activebackground=HOVER, activeforeground="white",
+                         relief="flat", bd=0, cursor="hand2", command=self._redo_wrong)
+        redo.pack(side="left", ipadx=12, ipady=4)
+        clear = tk.Button(btns, text="清空错题本", font=_f(11), bg=CARD_2, fg=TEXT,
+                          activebackground=HOVER, activeforeground=TEXT, relief="flat",
+                          bd=0, cursor="hand2", command=self._clear_wrong)
+        clear.pack(side="left", padx=(8, 0), ipadx=12, ipady=4)
+        close = tk.Button(btns, text="关闭", font=_f(11), bg=CARD_2, fg=TEXT,
+                          activebackground=HOVER, activeforeground=TEXT, relief="flat",
+                          bd=0, cursor="hand2", command=self._close_wrong_win)
+        close.pack(side="right", ipadx=12, ipady=4)
+
+        self._wrong_win = win
+        self._wrong_list.bind("<<ListboxSelect>>", self._show_wrong_detail)
+        win.protocol("WM_DELETE_WINDOW", self._close_wrong_win)
+        self._refresh_wrong_list()
+
+    def _close_wrong_win(self):
+        if self._wrong_win is not None:
+            try:
+                self._wrong_win.destroy()
+            except tk.TclError:
+                pass
+            self._wrong_win = None
+
+    def _refresh_wrong_list(self):
+        if self._wrong_win is None:
+            return
+        lb = self._wrong_list
+        lb.delete(0, "end")
+        for i, q in enumerate(self.wrong_book):
+            stem = q.get("stem", "").replace("\n", " ")
+            stem = stem[:24] + "…" if len(stem) > 24 else stem
+            ans = chr(65 + int(q.get("answer", 0)))
+            lb.insert("end", f"{i + 1}. {stem}  【{ans}】")
+        self._wrong_info.config(text=f"共 {len(self.wrong_book)} 道错题")
+        self._wrong_detail.config(state="normal")
+        self._wrong_detail.delete("1.0", "end")
+        self._wrong_detail.insert("1.0", "点击左侧题目查看详情")
+        self._wrong_detail.config(state="disabled")
+
+    def _show_wrong_detail(self, _evt):
+        sel = self._wrong_list.curselection()
+        if not sel:
+            return
+        q = self.wrong_book[sel[0]]
+        lines = [q.get("stem", "")]
+        for i, opt in enumerate(q.get("options", [])):
+            lines.append(f"{chr(65 + i)}. {opt}")
+        ans = chr(65 + int(q.get("answer", 0)))
+        lines += ["", f"正确答案：{ans}", "解析：" + (q.get("explanation") or "暂无解析")]
+        self._wrong_detail.config(state="normal")
+        self._wrong_detail.delete("1.0", "end")
+        self._wrong_detail.insert("1.0", "\n".join(lines))
+        self._wrong_detail.config(state="disabled")
+
+    def _redo_wrong(self):
+        if not self.wrong_book:
+            messagebox.showinfo("错题本", "错题本是空的，暂无错题可重做。",
+                                parent=self._wrong_win)
+            return
+        self._close_wrong_win()
+        self._start_session(review_wrong=True)
+
+    def _clear_wrong(self):
+        if not self.wrong_book:
+            return
+        if messagebox.askyesno("清空错题本",
+                               f"确定清空 {len(self.wrong_book)} 道错题吗？",
+                               parent=self._wrong_win):
+            self.wrong_book = []
+            wrongbook.save(self.wrong_file, self.wrong_book)
+            self._update_wrong_lbl()
+            if self._wrong_win is not None:
+                self._refresh_wrong_list()
 
     # ---------------------------- 联网更新 ----------------------------
     def _update_bank(self):
@@ -371,10 +598,8 @@ class App:
         self._updating = False
         if qs:
             self.questions = qs
-            self.idx = 0
-            self.correct = 0
             self.update_lbl.config(text=f"✓ {len(qs)}", fg=CORRECT)
-            self._load_question()
+            self._start_session(review_wrong=False)
         else:
             self.update_lbl.config(text="无题", fg=WRONG)
         self.root.after(3000, self._restore_update_label)

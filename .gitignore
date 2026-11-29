@@ -8,3 +8,6 @@ _env.txt
 # 联网下载生成的题库数据（体积大，可随时重新下载）
 bank/
 bank.json
+
+# 错题本（个人刷题记录，运行时生成）
+wrong_book.json
