@@ -4,7 +4,7 @@ import json
 import urllib.request
 
 APP_NAME = "逻辑填空"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "2974531402/logic-fill-practice"
 API_RELEASES = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 UA = f"{APP_NAME}/{APP_VERSION}"

@@ -1,6 +1,6 @@
 ; 行测·逻辑填空 刷题悬浮窗 —— 安装脚本（Inno Setup 6）
 #define MyAppName "逻辑填空"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppExeName "LogicFillPractice.exe"
 #define MyAppPublisher "2974531402"
 

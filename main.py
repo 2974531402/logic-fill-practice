@@ -26,6 +26,7 @@ from tkinter import messagebox
 import bank
 import version
 import wrongbook
+from bank import is_guokao
 from questions import QUESTIONS
 
 # ---------------------------- 配色（弱化、柔和） ----------------------------
@@ -48,6 +49,7 @@ PAD = 14
 
 FONT = "Microsoft YaHei UI"
 COUNTS = (5, 10, 15, 20)
+QTYPES = ("逻辑填空", "公安专业")
 
 
 def _f(size, bold=False):
@@ -108,6 +110,8 @@ class App:
 
         self.wrong_book = wrongbook.load(self.wrong_file)
         self.count = 10
+        self.scope = "全部"
+        self.qtype = "逻辑填空"
         self.session = []
         self.reviewing_wrong = False
         self._wrong_win = None
@@ -133,13 +137,13 @@ class App:
         return list(QUESTIONS)
 
     def _start_session(self, review_wrong=False):
-        """打乱题目后开启新一轮：按题量截取（错题重做则用全部错题）。"""
+        """打乱题目后开启新一轮：按范围/题型过滤并按题量截取（错题重做则用全部错题）。"""
         if review_wrong:
             self.reviewing_wrong = True
             pool = list(self.wrong_book)
         else:
             self.reviewing_wrong = False
-            pool = list(self.questions)
+            pool = self._current_pool()
         random.shuffle(pool)
         if not review_wrong and self.count is not None:
             pool = pool[:min(self.count, len(pool))]
@@ -148,8 +152,18 @@ class App:
         self.correct = 0
         self._update_count_buttons()
         if not self.session:
-            self.stem_lbl.config(text="暂无题目，请点击右上角「↻ 更新」获取题库")
-            self.progress_lbl.config(text="暂无题目")
+            if self.qtype == "公安专业":
+                self.stem_lbl.config(
+                    text="公安专业题库暂未收录\n\n当前数据源仅含行测真题，\n暂无公安专业知识题库。")
+                self.progress_lbl.config(text="暂无题目")
+            elif self.scope != "全部":
+                self.stem_lbl.config(
+                    text=f"「{self.scope}」暂无题目\n\n该范围内没有可练习的题目，\n"
+                         "可切换其它范围，或点击右上角「↻ 更新」。")
+                self.progress_lbl.config(text="暂无题目")
+            else:
+                self.stem_lbl.config(text="暂无题目，请点击右上角「↻ 更新」获取题库")
+                self.progress_lbl.config(text="暂无题目")
             for b in self.option_btns:
                 b.config(text="", state="disabled", bg=CARD_2, fg=DIS_FG)
             self._set_disabled(self.check_btn)
@@ -160,6 +174,58 @@ class App:
             self._relayout()
             return
         self._load_question()
+
+    def _current_pool(self):
+        """按当前「范围 + 题型」过滤题目池。"""
+        if self.qtype == "公安专业":
+            return []
+        scope = self.scope
+        if scope == "全部":
+            return list(self.questions)
+        if scope == "国考":
+            return [q for q in self.questions if is_guokao(q.get("region", ""))]
+        if scope == "各省市":
+            return [q for q in self.questions
+                    if (q.get("region", "") and not is_guokao(q.get("region", "")))]
+        return [q for q in self.questions if q.get("region", "") == scope]
+
+    def _province_list(self):
+        """题库中出现过的省考地区（去重、排序）。"""
+        regions = set()
+        for q in self.questions:
+            r = (q.get("region") or "").strip()
+            if r and not is_guokao(r):
+                regions.add(r)
+        return sorted(regions)
+
+    def _refresh_scope_menu(self):
+        menu = self.scope_menu
+        menu.delete(0, "end")
+        menu.add_radiobutton(label="全部", variable=self.scope_var, value="全部",
+                             command=lambda: self._on_scope_change("全部"),
+                             selectcolor=CARD_2)
+        menu.add_radiobutton(label="国考", variable=self.scope_var, value="国考",
+                             command=lambda: self._on_scope_change("国考"),
+                             selectcolor=CARD_2)
+        menu.add_radiobutton(label="各省市", variable=self.scope_var,
+                             value="各省市",
+                             command=lambda: self._on_scope_change("各省市"),
+                             selectcolor=CARD_2)
+        provinces = self._province_list()
+        if provinces:
+            menu.add_separator()
+            for p in provinces:
+                menu.add_radiobutton(label=p, variable=self.scope_var, value=p,
+                                     command=lambda v=p: self._on_scope_change(v),
+                                     selectcolor=CARD_2)
+
+    def _on_scope_change(self, val):
+        self.scope = val
+        self._start_session(review_wrong=False)
+
+    def _on_qtype_change(self, val):
+        self.qtype = val
+        self._start_session(review_wrong=False)
 
     def _set_count(self, val):
         self.count = val
@@ -247,33 +313,75 @@ class App:
 
     # ---------------------------- 主体 ----------------------------
     def _build_body(self):
+        # ---- 题库范围 / 题型 选择 ----
+        self.scope_lbl = tk.Label(self.canvas, text="范围", font=_f(9),
+                                  bg=CARD, fg=SUB, anchor="w")
+        self.canvas.create_window(PAD, 36, anchor="nw", window=self.scope_lbl)
+
+        self.scope_var = tk.StringVar(value="全部")
+        self.scope_btn = tk.Menubutton(self.canvas, textvariable=self.scope_var,
+                                       font=_f(9), bg=CARD_2, fg=TEXT,
+                                       activebackground=HOVER, activeforeground=TEXT,
+                                       relief="flat", bd=0, cursor="hand2",
+                                       padx=6, pady=0)
+        self.scope_menu = tk.Menu(self.scope_btn, tearoff=0, bg=CARD_2, fg=TEXT,
+                                  activebackground=ACCENT, activeforeground="white",
+                                  font=_f(9), bd=0,
+                                  postcommand=self._refresh_scope_menu)
+        self.scope_btn.config(menu=self.scope_menu)
+        self.canvas.create_window(PAD + 34, 36, anchor="nw", window=self.scope_btn,
+                                  width=96, height=22)
+
+        self.qtype_lbl = tk.Label(self.canvas, text="题型", font=_f(9),
+                                  bg=CARD, fg=SUB, anchor="w")
+        self.canvas.create_window(PAD + 150, 36, anchor="nw", window=self.qtype_lbl)
+
+        self.qtype_var = tk.StringVar(value="逻辑填空")
+        self.qtype_btn = tk.Menubutton(self.canvas, textvariable=self.qtype_var,
+                                       font=_f(9), bg=CARD_2, fg=TEXT,
+                                       activebackground=HOVER, activeforeground=TEXT,
+                                       relief="flat", bd=0, cursor="hand2",
+                                       padx=6, pady=0)
+        self.qtype_menu = tk.Menu(self.qtype_btn, tearoff=0, bg=CARD_2, fg=TEXT,
+                                  activebackground=ACCENT, activeforeground="white",
+                                  font=_f(9), bd=0)
+        for t in QTYPES:
+            self.qtype_menu.add_radiobutton(label=t, variable=self.qtype_var,
+                                            value=t,
+                                            command=lambda v=t: self._on_qtype_change(v),
+                                            selectcolor=CARD_2)
+        self.qtype_btn.config(menu=self.qtype_menu)
+        self.canvas.create_window(PAD + 184, 36, anchor="nw", window=self.qtype_btn,
+                                  width=104, height=22)
+
+        # ---- 题量选择 ----
         self.count_lbl = tk.Label(self.canvas, text="题量", font=_f(9),
                                   bg=CARD, fg=SUB, anchor="w")
-        self.count_lbl_id = self.canvas.create_window(PAD, 40, anchor="nw",
+        self.count_lbl_id = self.canvas.create_window(PAD, 64, anchor="nw",
                                                       window=self.count_lbl)
 
         self.count_btns = {}
-        x = PAD + 36
+        x = PAD + 34
         for label, val in (("5", 5), ("10", 10), ("15", 15), ("20", 20),
                            ("全部", None)):
             b = tk.Button(self.canvas, text=label, font=_f(9), bg=CARD_2, fg=SUB,
                           activebackground=HOVER, activeforeground=TEXT,
                           relief="flat", bd=0, cursor="hand2",
                           command=lambda v=val: self._set_count(v))
-            self.canvas.create_window(x, 40, anchor="nw", window=b,
+            self.canvas.create_window(x, 64, anchor="nw", window=b,
                                       width=46, height=22)
             self.count_btns[val] = b
             x += 52
 
         self.progress_lbl = tk.Label(self.canvas, text="", font=_f(9),
                                      bg=CARD, fg=SUB, anchor="w")
-        self.progress_id = self.canvas.create_window(PAD, 68, anchor="nw",
+        self.progress_id = self.canvas.create_window(PAD, 92, anchor="nw",
                                                      window=self.progress_lbl)
 
         self.stem_lbl = tk.Label(self.canvas, text="", font=_f(12), bg=CARD_2,
                                  fg=TEXT, justify="left", anchor="nw",
                                  wraplength=self.stem_wrap)
-        self.stem_id = self.canvas.create_window(PAD + 12, 92, anchor="nw",
+        self.stem_id = self.canvas.create_window(PAD + 12, 116, anchor="nw",
                                                  window=self.stem_lbl)
 
         self.option_btns = []
@@ -284,7 +392,7 @@ class App:
                           relief="flat", bd=0, cursor="hand2", justify="left",
                           anchor="w", padx=12,
                           command=lambda i=i: self._select(i))
-            wid = self.canvas.create_window(PAD, 220, anchor="nw", window=b,
+            wid = self.canvas.create_window(PAD, 240, anchor="nw", window=b,
                                             width=WIN_W - 2 * PAD, height=44)
             self.option_btns.append(b)
             self.opt_ids.append(wid)
@@ -333,7 +441,7 @@ class App:
 
     def _relayout(self):
         """根据题干/解析长度动态排布并调整窗口高度。"""
-        y = 68
+        y = 92
         self.canvas.coords(self.progress_id, PAD, y)
         y += 18 + 6
 

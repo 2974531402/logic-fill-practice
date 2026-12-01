@@ -96,7 +96,13 @@ def parse_block(block):
 
 
 def parse_md(text):
-    """解析一个 md 文件，返回该文件内的逻辑填空题目列表。"""
+    """解析一个 md 文件，返回该文件内的逻辑填空题目列表。
+
+    每道题除题干/选项/答案/解析外，还会写入结构化元信息：
+        region  地区（如「国考」「河北」）
+        year    年份（如「2025」）
+        module  模块（如「言语理解与表达」）
+    """
     meta = {}
     fm = re.match(r"^---\n(.*?)\n---", text, re.S)
     if fm:
@@ -114,8 +120,26 @@ def parse_md(text):
         q = parse_block(text[tm.start():end])
         if q:
             q["meta"] = tag
+            q["region"] = meta.get("地区", "")
+            q["year"] = meta.get("年份", "")
+            q["module"] = meta.get("模块", "")
             qs.append(q)
     return qs
+
+
+# 命中即视为「国考」（国家公务员考试）的地区关键词
+_GK_KEYWORDS = ("国考", "国家", "中央", "联考")
+
+
+def is_guokao(region):
+    """判断地区是否属于国考（国家公务员考试）。"""
+    r = (region or "").strip()
+    return any(k in r for k in _GK_KEYWORDS)
+
+
+def region_category(region):
+    """返回地区所属大类：'国考' 或 '省考'（各省市）。"""
+    return "国考" if is_guokao(region) else "省考"
 
 
 def load_bank_questions(cache_file):
